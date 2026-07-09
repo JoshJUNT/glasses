@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glasses Hub</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  :root {
+    --bg:#0A1214; --panel:#101E1C; --ink:#EAF7F9; --dim:#7FA6AC;
+    --accent:#6FD3FF; --good:#55E890; --line:#1C302D; --focus:#FFC94D;
+  }
+  body {
+    background:var(--bg); color:var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing:antialiased;
+    max-width:640px; margin:0 auto; padding:28px 20px 48px;
+  }
+  h1 { font-size:22px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
+  .sub { color:var(--dim); font-size:15px; font-weight:600; margin:4px 0 24px; }
+
+  label { display:block; font-size:13px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:16px 0 6px; }
+  input {
+    width:100%; background:var(--panel); color:var(--ink);
+    border:1.5px solid var(--line); border-radius:12px; padding:14px;
+    font-size:16px; font-family:inherit;
+  }
+  input:focus { outline:none; border-color:var(--accent); }
+
+  .apps { margin-top:28px; display:flex; flex-direction:column; gap:14px; }
+  .card {
+    background:var(--panel); border:1.5px solid var(--line); border-radius:16px; padding:16px;
+  }
+  .card .top { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
+  .card .name { font-size:20px; font-weight:800; }
+  .card .where { font-size:12px; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); }
+  .card .where.phone { color:var(--good); }
+  .card .desc { color:var(--dim); font-size:14px; font-weight:600; margin:4px 0 12px; }
+  .urlrow { display:flex; gap:8px; }
+  .url {
+    flex:1; background:#0A1614; border:1px solid var(--line); border-radius:10px;
+    padding:10px 12px; font-size:12px; color:var(--dim); font-family:ui-monospace,Menlo,monospace;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  button {
+    border:none; border-radius:10px; padding:10px 14px; font-size:14px; font-weight:800;
+    font-family:inherit; color:#04120E; background:var(--accent); cursor:pointer; white-space:nowrap;
+  }
+  button.copy { background:var(--focus); }
+  button.open { background:var(--good); }
+  .warn { color:var(--focus); font-size:13px; font-weight:700; margin-top:18px; min-height:0; }
+</style>
+</head>
+<body>
+  <h1>Glasses Hub</h1>
+  <div class="sub">Set your Worker URL + token once. Links below carry them through.</div>
+
+  <label for="proxy">Worker URL</label>
+  <input id="proxy" placeholder="https://your-worker.your-name.workers.dev" autocapitalize="off" autocomplete="off" spellcheck="false">
+
+  <label for="token">Shared token (the SHARED_TOKEN you set on the Worker)</label>
+  <input id="token" placeholder="the random string you chose" autocapitalize="off" autocomplete="off" spellcheck="false">
+
+  <div class="warn" id="warn"></div>
+
+  <div class="apps" id="apps"></div>
+
+<script>
+"use strict";
+const APPS = [
+  { path:"lens",   name:"Claude Lens",  where:"load on glasses", cls:"",      desc:"Claude answers appear in your lens. Dictate from the phone app." },
+  { path:"phone",  name:"Ask Claude",   where:"open on phone",   cls:"phone", desc:"Mic + text. Sends your question to the lens." },
+  { path:"quiz",   name:"BoardHUD",     where:"load on glasses", cls:"",      desc:"Claude-generated ABFM practice questions, D-pad answered." },
+  { path:"scores", name:"Rounds HUD",   where:"glasses or web",  cls:"",      desc:"Offline clinical scoring calculators. No proxy needed." },
+];
+
+const $proxy = document.getElementById("proxy");
+const $token = document.getElementById("token");
+const $apps  = document.getElementById("apps");
+const $warn  = document.getElementById("warn");
+
+$proxy.value = localStorage.getItem("hub:proxy") || "";
+$token.value = localStorage.getItem("hub:k") || "";
+
+function base() {
+  // hub lives at .../  → apps live at .../<path>/
+  return location.href.replace(/[^/]*$/, "").replace(/\/+$/,"") + "/";
+}
+function buildUrl(path) {
+  const p = ($proxy.value || "").trim().replace(/\/+$/,"");
+  const k = ($token.value || "").trim();
+  let u = base() + path + "/";
+  const qs = [];
+  if (p) qs.push("proxy=" + encodeURIComponent(p));
+  if (k) qs.push("k=" + encodeURIComponent(k));
+  if (qs.length) u += "?" + qs.join("&");
+  return u;
+}
+function save() {
+  localStorage.setItem("hub:proxy", $proxy.value.trim());
+  localStorage.setItem("hub:k", $token.value.trim());
+}
+function render() {
+  save();
+  $warn.textContent = $proxy.value.trim() ? "" : "Enter your Worker URL to activate the lens, phone, and quiz apps.";
+  $apps.innerHTML = "";
+  APPS.forEach(a => {
+    const url = buildUrl(a.path);
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML =
+      `<div class="top"><div class="name">${a.name}</div><div class="where ${a.cls}">${a.where}</div></div>` +
+      `<div class="desc">${a.desc}</div>` +
+      `<div class="urlrow"><div class="url">${url}</div>` +
+      `<button class="copy">Copy</button><button class="open">Open</button></div>`;
+    card.querySelector(".copy").addEventListener("click", () => {
+      navigator.clipboard.writeText(url).then(() => {
+        const b = card.querySelector(".copy"); b.textContent = "Copied"; setTimeout(()=>b.textContent="Copy",1200);
+      });
+    });
+    card.querySelector(".open").addEventListener("click", () => window.open(url, "_blank"));
+    $apps.appendChild(card);
+  });
+}
+$proxy.addEventListener("input", render);
+$token.addEventListener("input", render);
+render();
+</script>
+</body>
+</html>

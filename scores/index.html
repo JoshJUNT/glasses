@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=600, initial-scale=1">
+<title>Rounds HUD — Clinical Scores</title>
+<style>
+  /* ============================================================
+     Meta Ray-Ban Display constraints:
+     - Fixed 600x600 viewport, no scrolling on body
+     - Additive display: #000 renders transparent. Dark base,
+       high-luminance foreground only. No dim grays below ~#555.
+     - Input: ArrowUp/Down/Left/Right + Enter (Neural Band D-pad),
+       Escape = cancel/back (middle-finger pinch).
+     ============================================================ */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --ink:    #EAF7F9;  /* primary text — near-white cyan cast */
+    --dim:    #7FA6AC;  /* secondary text — floor of legibility on additive */
+    --focus:  #FFC94D;  /* selection amber */
+    --low:    #55E890;  /* risk: low */
+    --mod:    #FFC94D;  /* risk: moderate */
+    --high:   #FF5A5A;  /* risk: high */
+  }
+
+  html, body {
+    width: 600px; height: 600px;
+    overflow: hidden;
+    background: #000;
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #stage { width: 600px; height: 600px; display: flex; flex-direction: column; }
+
+  /* ---------- header ---------- */
+  #hdr {
+    flex: 0 0 auto;
+    padding: 18px 24px 10px;
+    display: flex; align-items: baseline; justify-content: space-between;
+  }
+  #hdr .app  { font-size: 20px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+  #hdr .hint { font-size: 16px; color: var(--dim); font-weight: 600; }
+
+  /* ---------- scrollable list region ---------- */
+  #list {
+    flex: 1 1 auto;
+    overflow: hidden;          /* scrolled programmatically via scrollTop */
+    padding: 0 24px;
+    position: relative;
+  }
+
+  .row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px;
+    padding: 13px 16px;
+    margin-bottom: 8px;
+    border: 2px solid transparent;
+    border-radius: 12px;
+  }
+  .row.focused {
+    border-color: var(--focus);
+    background: rgba(255, 201, 77, 0.10);
+  }
+  .row.focused .name { color: var(--focus); }
+
+  /* home menu rows */
+  .row .name { font-size: 26px; font-weight: 800; line-height: 1.1; }
+  .row .sub  { font-size: 17px; color: var(--dim); font-weight: 600; margin-top: 2px; }
+
+  /* criterion rows */
+  .row .crit { font-size: 22px; font-weight: 700; line-height: 1.15; flex: 1; }
+  .row .crit .detail { display: block; font-size: 16px; color: var(--dim); font-weight: 600; }
+  .row .pts {
+    flex: 0 0 auto;
+    min-width: 58px; text-align: center;
+    font-size: 24px; font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    color: var(--dim);
+    border: 2px solid var(--dim);
+    border-radius: 10px;
+    padding: 4px 10px;
+  }
+  .row .pts.on { color: #06110a; background: var(--low); border-color: var(--low); }
+
+  .row.reset .crit { color: var(--dim); font-size: 19px; }
+
+  /* ---------- verdict bar (signature element) ---------- */
+  #verdict {
+    flex: 0 0 auto;
+    margin: 8px 24px 20px;
+    border-radius: 14px;
+    padding: 14px 20px;
+    display: flex; align-items: center; gap: 18px;
+    border: 2px solid var(--low);
+  }
+  #verdict .score {
+    font-size: 44px; font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    line-height: 1; min-width: 70px;
+  }
+  #verdict .tier  { font-size: 18px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+  #verdict .move  { font-size: 18px; font-weight: 600; line-height: 1.25; color: var(--ink); }
+
+  #verdict.low    { border-color: var(--low); }
+  #verdict.low  .score, #verdict.low  .tier { color: var(--low); }
+  #verdict.mod    { border-color: var(--mod); }
+  #verdict.mod  .score, #verdict.mod  .tier { color: var(--mod); }
+  #verdict.high   { border-color: var(--high); }
+  #verdict.high .score, #verdict.high .tier { color: var(--high); }
+
+  /* home footer replaces verdict on menu screen */
+  #verdict.home { border-color: var(--dim); }
+  #verdict.home .move { color: var(--dim); font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="hdr">
+    <div class="app" id="hdrTitle">Rounds HUD</div>
+    <div class="hint" id="hdrHint">&#8597; move &nbsp;&#10003; select</div>
+  </div>
+  <div id="list" role="menu"></div>
+  <div id="verdict" class="home">
+    <div class="score" id="vScore">6</div>
+    <div>
+      <div class="tier" id="vTier">Tools</div>
+      <div class="move" id="vMove">Enter opens &middot; Esc / &larr; returns home</div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ==========================================================================
+   TOOL DEFINITIONS
+   Each criterion: { label, detail?, levels: [pts...] } — Enter cycles levels.
+   Binary criteria have levels [0, w]. Multi-state cycle 0→1→2→0.
+   verdict(score) → { tier: 'low'|'mod'|'high', label, move }
+   ========================================================================== */
+
+const TOOLS = [
+  {
+    id: "curb65", name: "CURB-65", sub: "Pneumonia — site of care",
+    criteria: [
+      { label: "Confusion", detail: "new disorientation", levels: [0,1] },
+      { label: "BUN > 19 mg/dL", detail: "urea > 7 mmol/L", levels: [0,1] },
+      { label: "RR \u2265 30", levels: [0,1] },
+      { label: "SBP < 90 or DBP \u2264 60", levels: [0,1] },
+      { label: "Age \u2265 65", levels: [0,1] },
+    ],
+    verdict(s) {
+      if (s <= 1) return { tier:"low",  label:"Low \u00b7 mort ~1.5%",  move:"Outpatient \u2014 PO abx, close f/u" };
+      if (s === 2) return { tier:"mod",  label:"Mod \u00b7 mort ~9%",    move:"Admit vs obs \u2014 clinical judgment" };
+      return          { tier:"high", label:"High \u00b7 mort ~22%",  move:"Admit \u2014 assess for ICU" };
+    }
+  },
+  {
+    id: "heart", name: "HEART", sub: "Chest pain — 6-wk MACE",
+    criteria: [
+      { label: "History", detail: "0 slight \u00b7 1 moderate \u00b7 2 highly suspicious", levels: [0,1,2] },
+      { label: "ECG", detail: "0 normal \u00b7 1 nonspecific \u00b7 2 ST deviation", levels: [0,1,2] },
+      { label: "Age", detail: "0 <45 \u00b7 1 45\u201364 \u00b7 2 \u226565", levels: [0,1,2] },
+      { label: "Risk factors", detail: "0 none \u00b7 1 one\u2013two \u00b7 2 \u22653 or known ASCVD", levels: [0,1,2] },
+      { label: "Troponin", detail: "0 \u2264 ULN \u00b7 1 1\u20133\u00d7 \u00b7 2 >3\u00d7 ULN", levels: [0,1,2] },
+    ],
+    verdict(s) {
+      if (s <= 3) return { tier:"low",  label:"Low \u00b7 MACE 1.7%",   move:"Discharge \u2014 outpatient f/u" };
+      if (s <= 6) return { tier:"mod",  label:"Mod \u00b7 MACE 16.6%",  move:"Obs \u2014 serial troponin \u00b1 stress" };
+      return          { tier:"high", label:"High \u00b7 MACE 50.1%", move:"Admit \u2014 early invasive strategy" };
+    }
+  },
+  {
+    id: "wells", name: "Wells (PE)", sub: "PE pretest probability",
+    criteria: [
+      { label: "Clinical signs of DVT", detail: "+3", levels: [0,3] },
+      { label: "PE is #1 diagnosis", detail: "+3", levels: [0,3] },
+      { label: "HR > 100", detail: "+1.5", levels: [0,1.5] },
+      { label: "Immobilization / surgery \u2264 4 wk", detail: "+1.5", levels: [0,1.5] },
+      { label: "Prior DVT / PE", detail: "+1.5", levels: [0,1.5] },
+      { label: "Hemoptysis", detail: "+1", levels: [0,1] },
+      { label: "Active malignancy", detail: "tx \u2264 6 mo or palliative \u00b7 +1", levels: [0,1] },
+    ],
+    verdict(s) {
+      if (s <= 4) return { tier:"low",  label:"PE unlikely (\u22644)", move:"D-dimer \u2014 if neg, PE excluded" };
+      return          { tier:"high", label:"PE likely (>4)",     move:"CTA chest \u2014 do not wait on dimer" };
+    }
+  },
+  {
+    id: "perc", name: "PERC", sub: "Rule out PE — low pretest only",
+    criteria: [
+      { label: "Age \u2265 50", levels: [0,1] },
+      { label: "HR \u2265 100", levels: [0,1] },
+      { label: "SaO\u2082 < 95% (RA)", levels: [0,1] },
+      { label: "Unilateral leg swelling", levels: [0,1] },
+      { label: "Hemoptysis", levels: [0,1] },
+      { label: "Surgery / trauma \u2264 4 wk", levels: [0,1] },
+      { label: "Prior DVT / PE", levels: [0,1] },
+      { label: "Estrogen use", levels: [0,1] },
+    ],
+    verdict(s) {
+      if (s === 0) return { tier:"low",  label:"PERC negative", move:"No testing \u2014 valid only if pretest <15%" };
+      return           { tier:"mod",  label:"PERC positive", move:"Cannot rule out \u2014 proceed to Wells / dimer" };
+    }
+  },
+  {
+    id: "chads", name: "CHA\u2082DS\u2082-VASc", sub: "AF — stroke risk / anticoagulation",
+    criteria: [
+      { label: "CHF / LV dysfunction", detail: "+1", levels: [0,1] },
+      { label: "Hypertension", detail: "+1", levels: [0,1] },
+      { label: "Age", detail: "0 <65 \u00b7 1 65\u201374 \u00b7 2 \u226575", levels: [0,1,2] },
+      { label: "Diabetes", detail: "+1", levels: [0,1] },
+      { label: "Stroke / TIA / thromboembolism", detail: "+2", levels: [0,2] },
+      { label: "Vascular disease", detail: "MI, PAD, aortic plaque \u00b7 +1", levels: [0,1] },
+      { label: "Female sex", detail: "+1", levels: [0,1] },
+    ],
+    verdict(s) {
+      if (s === 0) return { tier:"low",  label:"Score 0",  move:"No anticoagulation" };
+      if (s === 1) return { tier:"mod",  label:"Score 1",  move:"Male: consider AC \u00b7 F-only point: none" };
+      return           { tier:"high", label:"Score \u2265 2", move:"Anticoagulate \u2014 DOAC first-line" };
+    }
+  },
+  {
+    id: "qsofa", name: "qSOFA", sub: "Sepsis bedside screen",
+    criteria: [
+      { label: "RR \u2265 22", levels: [0,1] },
+      { label: "Altered mentation", detail: "GCS < 15", levels: [0,1] },
+      { label: "SBP \u2264 100", levels: [0,1] },
+    ],
+    verdict(s) {
+      if (s <= 1) return { tier:"low",  label:"< 2 criteria", move:"Low risk \u2014 but qSOFA is insensitive; use NEWS if concerned" };
+      return          { tier:"high", label:"\u2265 2 criteria", move:"High risk \u2014 lactate, cultures, abx \u2264 1 h" };
+    }
+  },
+];
+
+/* ==========================================================================
+   STATE + PERSISTENCE
+   ========================================================================== */
+const store = {
+  load(id) { try { return JSON.parse(localStorage.getItem("rh:" + id)) || null; } catch(e) { return null; } },
+  save(id, arr) { try { localStorage.setItem("rh:" + id, JSON.stringify(arr)); } catch(e) {} },
+};
+
+let view  = "home";          // "home" | tool id
+let focus = 0;               // focused row index in current view
+let state = {};              // toolId → array of level indices
+
+TOOLS.forEach(t => {
+  const saved = store.load(t.id);
+  state[t.id] = (saved && saved.length === t.criteria.length) ? saved : t.criteria.map(() => 0);
+});
+
+const $list  = document.getElementById("list");
+const $vBox  = document.getElementById("verdict");
+const $vScore= document.getElementById("vScore");
+const $vTier = document.getElementById("vTier");
+const $vMove = document.getElementById("vMove");
+const $title = document.getElementById("hdrTitle");
+const $hint  = document.getElementById("hdrHint");
+
+/* ==========================================================================
+   RENDER
+   ========================================================================== */
+function fmt(n) { return Number.isInteger(n) ? String(n) : n.toFixed(1); }
+
+function render() {
+  $list.innerHTML = "";
+  if (view === "home") {
+    $title.textContent = "Rounds HUD";
+    $hint.innerHTML = "&#8597; move &nbsp;&#10003; open";
+    TOOLS.forEach((t, i) => {
+      const r = document.createElement("div");
+      r.className = "row" + (i === focus ? " focused" : "");
+      r.innerHTML = `<div><div class="name">${t.name}</div><div class="sub">${t.sub}</div></div>`;
+      $list.appendChild(r);
+    });
+    $vBox.className = "home";
+    $vScore.textContent = TOOLS.length;
+    $vTier.textContent = "Tools";
+    $vMove.textContent = "Enter opens \u00b7 Esc / \u2190 returns home";
+  } else {
+    const tool = TOOLS.find(t => t.id === view);
+    const st = state[tool.id];
+    $title.textContent = tool.name;
+    $hint.innerHTML = "&#10003; toggle &nbsp;&larr; back";
+
+    /* reset row (index 0) */
+    const reset = document.createElement("div");
+    reset.className = "row reset" + (focus === 0 ? " focused" : "");
+    reset.innerHTML = `<div class="crit">Reset all criteria</div>`;
+    $list.appendChild(reset);
+
+    tool.criteria.forEach((c, i) => {
+      const lvl = st[i];
+      const pts = c.levels[lvl];
+      const r = document.createElement("div");
+      r.className = "row" + (i + 1 === focus ? " focused" : "");
+      r.innerHTML =
+        `<div class="crit">${c.label}${c.detail ? `<span class="detail">${c.detail}</span>` : ""}</div>` +
+        `<div class="pts${pts > 0 ? " on" : ""}">${c.levels.length > 2 ? lvl : (pts > 0 ? "+" + fmt(pts) : "\u2014")}</div>`;
+      $list.appendChild(r);
+    });
+
+    const score = st.reduce((sum, lvl, i) => sum + tool.criteria[i].levels[lvl], 0);
+    const v = tool.verdict(score);
+    $vBox.className = v.tier;
+    $vScore.textContent = fmt(score);
+    $vTier.textContent = v.label;
+    $vMove.textContent = v.move;
+  }
+  scrollFocusIntoView();
+}
+
+function scrollFocusIntoView() {
+  const rows = $list.children;
+  if (!rows.length) return;
+  const r = rows[Math.min(focus, rows.length - 1)];
+  const top = r.offsetTop - $list.offsetTop;
+  const bottom = top + r.offsetHeight;
+  if (top < $list.scrollTop) $list.scrollTop = top - 4;
+  else if (bottom > $list.scrollTop + $list.clientHeight) $list.scrollTop = bottom - $list.clientHeight + 4;
+}
+
+/* ==========================================================================
+   INPUT — Neural Band D-pad arrives as arrow keys + Enter; Esc = cancel
+   ========================================================================== */
+function rowCount() {
+  if (view === "home") return TOOLS.length;
+  return TOOLS.find(t => t.id === view).criteria.length + 1; /* + reset row */
+}
+
+function activate() {
+  if (view === "home") {
+    view = TOOLS[focus].id;
+    focus = 1;                       /* land on first criterion, not reset */
+    $list.scrollTop = 0;
+  } else {
+    const tool = TOOLS.find(t => t.id === view);
+    if (focus === 0) {
+      state[tool.id] = tool.criteria.map(() => 0);
+    } else {
+      const i = focus - 1;
+      const c = tool.criteria[i];
+      state[tool.id][i] = (state[tool.id][i] + 1) % c.levels.length;
+      /* CHA2DS2-VASc / HEART age states are self-contained cyclers — no
+         mutual-exclusion bookkeeping needed since one row owns the axis. */
+    }
+    store.save(tool.id, state[tool.id]);
+  }
+  render();
+}
+
+function goBack() {
+  if (view !== "home") {
+    const idx = TOOLS.findIndex(t => t.id === view);
+    view = "home";
+    focus = Math.max(0, idx);
+    $list.scrollTop = 0;
+    render();
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  switch (e.key) {
+    case "ArrowDown": focus = (focus + 1) % rowCount(); render(); break;
+    case "ArrowUp":   focus = (focus - 1 + rowCount()) % rowCount(); render(); break;
+    case "Enter":     activate(); break;
+    case "ArrowLeft":
+    case "Escape":
+    case "Backspace": goBack(); break;
+    case "ArrowRight": if (view === "home") activate(); break;
+    default: return;
+  }
+  e.preventDefault();
+});
+
+render();
+</script>
+</body>
+</html>

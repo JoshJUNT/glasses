@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=600, initial-scale=1">
+<title>BoardHUD — ABFM Prep</title>
+<style>
+  /* Meta Ray-Ban Display: 600x600, additive (black=transparent), D-pad input */
+  * { margin:0; padding:0; box-sizing:border-box; }
+  :root {
+    --ink:#EAF7F9; --dim:#7FA6AC; --focus:#FFC94D;
+    --good:#55E890; --bad:#FF5A5A; --accent:#6FD3FF;
+  }
+  html, body {
+    width:600px; height:600px; overflow:hidden; background:#000;
+    color:var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #stage { width:600px; height:600px; display:flex; flex-direction:column; }
+
+  #hdr { flex:0 0 auto; padding:16px 24px 8px; display:flex; justify-content:space-between; align-items:baseline; }
+  #hdr .app { font-size:19px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }
+  #hdr .stat { font-size:16px; color:var(--dim); font-weight:700; font-variant-numeric:tabular-nums; }
+
+  /* scrollable reading pane */
+  #pane { flex:1 1 auto; overflow:hidden; padding:4px 24px 8px; }
+  #pane .stem { font-size:22px; line-height:1.45; font-weight:600; }
+  #pane .choice { font-size:21px; line-height:1.4; font-weight:600; margin-top:14px; display:flex; gap:12px; }
+  #pane .choice .ltr { flex:0 0 auto; font-weight:900; color:var(--accent); }
+  #pane .choice.correct .ltr, #pane .choice.correct { color:var(--good); }
+  #pane .choice.wrong .ltr, #pane .choice.wrong { color:var(--bad); }
+  #pane h3 { font-size:17px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin:20px 0 6px; }
+  #pane .body { font-size:21px; line-height:1.45; font-weight:500; }
+  #pane .pearl { font-size:21px; line-height:1.45; font-weight:700; color:var(--focus); }
+  #pane .verdict-good { font-size:30px; font-weight:900; color:var(--good); margin-bottom:6px; }
+  #pane .verdict-bad  { font-size:30px; font-weight:900; color:var(--bad);  margin-bottom:6px; }
+  #pane .center { display:flex; height:100%; align-items:center; justify-content:center; flex-direction:column; gap:16px; text-align:center; }
+  #pane .center .big { font-size:28px; font-weight:800; }
+  #pane .center .sm  { font-size:18px; color:var(--dim); font-weight:600; max-width:480px; line-height:1.4; }
+
+  /* menu rows (home) */
+  .row { padding:12px 16px; margin-bottom:6px; border:2px solid transparent; border-radius:12px; }
+  .row .name { font-size:24px; font-weight:800; }
+  .row .sub { font-size:16px; color:var(--dim); font-weight:600; }
+  .row.focused { border-color:var(--focus); background:rgba(255,201,77,.10); }
+  .row.focused .name { color:var(--focus); }
+
+  /* action strip: Left/Right to choose, Enter to fire */
+  #strip { flex:0 0 auto; padding:10px 24px 18px; display:flex; gap:10px; justify-content:center; }
+  .btn {
+    min-width:64px; text-align:center; padding:12px 16px;
+    border:2px solid var(--dim); border-radius:12px;
+    font-size:22px; font-weight:800; color:var(--dim);
+  }
+  .btn.focused { border-color:var(--focus); color:var(--focus); background:rgba(255,201,77,.12); }
+  .btn.locked-good { border-color:var(--good); color:var(--good); }
+  .btn.locked-bad  { border-color:var(--bad);  color:var(--bad); }
+  #hint { flex:0 0 auto; text-align:center; color:var(--dim); font-size:15px; font-weight:600; padding-bottom:12px; }
+
+  .spin { width:42px; height:42px; border-radius:50%; border:4px solid var(--dim); border-top-color:var(--focus); animation:sp 0.9s linear infinite; }
+  @keyframes sp { to { transform:rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation:none; } }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="hdr">
+    <div class="app" id="hdrTitle">BoardHUD</div>
+    <div class="stat" id="hdrStat"></div>
+  </div>
+  <div id="pane"></div>
+  <div id="strip"></div>
+  <div id="hint">&#8597; scroll &nbsp; &#8596; choose &nbsp; &#10003; confirm</div>
+</div>
+
+<script>
+"use strict";
+
+/* =========================================================================
+   CONFIG — set PROXY_URL to your deployed Claude proxy (Cloudflare Worker
+   or Zira endpoint). Can also be set once via ?proxy=https://... which is
+   then persisted to localStorage.
+   ========================================================================= */
+let PROXY_URL = "https://YOUR-WORKER.workers.dev";
+const qp = new URLSearchParams(location.search).get("proxy");
+if (qp) { localStorage.setItem("bh:proxy", qp); }
+PROXY_URL = localStorage.getItem("bh:proxy") || PROXY_URL;
+
+const MODEL = "claude-sonnet-4-6";
+
+const DOMAINS = [
+  { id:"weak",   name:"Weak-areas mix",        sub:"Arrhythmia mgmt sequencing + blueprint-heavy domains" },
+  { id:"review", name:"Review missed",          sub:"Offline replay of cached incorrects" },
+  { id:"msk",    name:"Musculoskeletal",        sub:"Blueprint-heavy" },
+  { id:"derm",   name:"Dermatology",            sub:"Blueprint-heavy" },
+  { id:"ophtho", name:"Ophthalmology / ENT",    sub:"Blueprint-heavy" },
+  { id:"cvmgmt", name:"Cardiovascular mgmt",    sub:"No EKG interpretation" },
+  { id:"pulm",   name:"Respiratory",            sub:"" },
+  { id:"endo",   name:"Endocrine",              sub:"" },
+  { id:"renal",  name:"Nephrology / Urology",   sub:"" },
+  { id:"peds",   name:"Pediatrics",             sub:"" },
+  { id:"obgyn",  name:"Women's health / OB",    sub:"" },
+  { id:"psych",  name:"Behavioral health",      sub:"" },
+  { id:"prev",   name:"Preventive care",        sub:"Your strong suit — maintenance reps" },
+];
+
+const DOMAIN_PROMPTS = {
+  weak:  "Focus on: (a) management-algorithm SEQUENCING questions (e.g., stable SVT/AVNRT stepwise treatment order, dosing escalation such as adenosine 6mg then 12mg, when to move from vagal maneuvers to pharmacologic to electrical therapy) and (b) high-yield MSK, dermatology, and ophthalmology topics. Do NOT write EKG-interpretation questions.",
+  msk:   "Musculoskeletal medicine: joint exam maneuvers, fracture management, overuse injuries, pediatric MSK, rheumatology as seen in family medicine.",
+  derm:  "Dermatology as tested on ABFM: morphology-based diagnosis from described lesions, first-line topical/systemic therapy with specifics, derm emergencies.",
+  ophtho:"Ophthalmology and ENT for the family physician: red eye differentials, vision loss triage, otitis, sinusitis, vertigo, epistaxis.",
+  cvmgmt:"Cardiovascular management WITHOUT EKG interpretation: HTN, HF (GDMT specifics), lipids, stable angina, anticoagulation decisions, valvular follow-up intervals.",
+  pulm:  "Respiratory: asthma/COPD stepwise therapy with named steps, CAP, PE workup, OSA, interstitial disease recognition.",
+  endo:  "Endocrine: diabetes management with agent selection rationale, thyroid, adrenal, osteoporosis, obesity pharmacotherapy.",
+  renal: "Nephrology and urology: CKD staging and management thresholds, AKI, electrolytes with correction specifics, stones, BPH, hematuria workup.",
+  peds:  "Pediatrics: development, vaccines, fever workup by age with exact age cutoffs, common exanthems, adolescent medicine.",
+  obgyn: "Women's health and obstetrics: contraception selection, prenatal care specifics, common OB complications, menopause, cervical cancer screening intervals.",
+  psych: "Behavioral health: depression/anxiety management with agent specifics, substance use (including exact pharmacotherapy), ADHD, insomnia.",
+  prev:  "Preventive care: USPSTF grade A/B recommendations with exact ages and intervals, immunization schedules, screening controversies.",
+};
+
+/* =========================================================================
+   STATE
+   ========================================================================= */
+let view = "home";          // home | loading | question | result | error
+let menuFocus = 0;
+let stripFocus = 0;
+let scrollPos = 0;
+let currentQ = null;        // {stem, choices[], correctIndex, explanation, whyNot, pearl, domain}
+let picked = -1;
+let session = { right:0, total:0 };
+let reviewQueue = [];
+let currentDomain = null;
+
+const missedKey = "bh:missed";
+function loadMissed() { try { return JSON.parse(localStorage.getItem(missedKey)) || []; } catch(e){ return []; } }
+function saveMissed(a) { try { localStorage.setItem(missedKey, JSON.stringify(a.slice(-40))); } catch(e){} }
+
+const $pane = document.getElementById("pane");
+const $strip = document.getElementById("strip");
+const $stat = document.getElementById("hdrStat");
+const $title = document.getElementById("hdrTitle");
+const $hint = document.getElementById("hint");
+const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const LTRS = ["A","B","C","D","E"];
+
+/* =========================================================================
+   CLAUDE CALL
+   ========================================================================= */
+async function generateQuestion(domainId) {
+  const sys = [
+    "You write single-best-answer multiple choice questions in the exact style of the ABFM board exam for a PGY-2/3 family medicine resident.",
+    "Clinical vignette stem (patient age, vitals with numbers, focused findings), 5 answer choices, one best answer.",
+    "Test management decisions and next-best-step reasoning with specific doses, cutoffs, and time windows — not trivia.",
+    "Topic focus: " + (DOMAIN_PROMPTS[domainId] || DOMAIN_PROMPTS.weak),
+    "Vary difficulty around the pass threshold. Plausible distractors that reflect real cognitive errors (anchoring, premature closure, wrong sequence).",
+    'Respond with ONLY a JSON object, no markdown fences, no preamble: {"stem":"...","choices":["...","...","...","...","..."],"correctIndex":0,"explanation":"2-4 sentences on why correct, with numbers","whyNot":"1 short line per wrong choice, labeled by letter","pearl":"one-line high-yield takeaway"}'
+  ].join(" ");
+
+  const res = await fetch(PROXY_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: MODEL,
+      max_tokens: 1200,
+      system: sys,
+      messages: [{ role:"user", content:"Generate one new question now. Random seed: " + Date.now() }]
+    })
+  });
+  if (!res.ok) throw new Error("Proxy HTTP " + res.status);
+  const data = await res.json();
+  const text = (data.content || []).filter(b => b.type === "text").map(b => b.text).join("\n");
+  const clean = text.replace(/```json|```/g, "").trim();
+  const q = JSON.parse(clean);
+  if (!q.stem || !Array.isArray(q.choices) || typeof q.correctIndex !== "number") throw new Error("Bad schema");
+  q.domain = domainId;
+  return q;
+}
+
+async function askFollowup(kind) {
+  const base = "Question: " + currentQ.stem + "\nChoices: " + currentQ.choices.map((c,i)=>LTRS[i]+". "+c).join(" | ") +
+    "\nCorrect: " + LTRS[currentQ.correctIndex];
+  const ask = kind === "deeper"
+    ? "Give a deeper, pathophysiology-grounded explanation of the correct answer and the single most dangerous wrong choice. Max 130 words. Plain text only."
+    : "";
+  const res = await fetch(PROXY_URL, {
+    method:"POST",
+    headers:{ "Content-Type":"application/json" },
+    body: JSON.stringify({ model: MODEL, max_tokens: 500,
+      messages:[{ role:"user", content: base + "\n\n" + ask }] })
+  });
+  if (!res.ok) throw new Error("Proxy HTTP " + res.status);
+  const data = await res.json();
+  return (data.content || []).filter(b=>b.type==="text").map(b=>b.text).join("\n");
+}
+
+/* =========================================================================
+   RENDER
+   ========================================================================= */
+function setStrip(buttons) {
+  $strip.innerHTML = "";
+  buttons.forEach((b, i) => {
+    const el = document.createElement("div");
+    el.className = "btn" + (i === stripFocus ? " focused" : "") + (b.cls ? " " + b.cls : "");
+    el.textContent = b.label;
+    $strip.appendChild(el);
+  });
+}
+
+function render() {
+  $stat.textContent = session.total ? (session.right + "/" + session.total) : "";
+  $pane.scrollTop = scrollPos;
+
+  if (view === "home") {
+    $title.textContent = "BoardHUD";
+    $hint.innerHTML = "&#8597; move &nbsp; &#10003; start";
+    $strip.innerHTML = "";
+    $pane.innerHTML = "";
+    DOMAINS.forEach((d, i) => {
+      const r = document.createElement("div");
+      r.className = "row" + (i === menuFocus ? " focused" : "");
+      r.innerHTML = `<div class="name">${esc(d.name)}</div>` + (d.sub ? `<div class="sub">${esc(d.sub)}</div>` : "");
+      $pane.appendChild(r);
+    });
+    const rows = $pane.children;
+    const f = rows[menuFocus];
+    if (f) {
+      const top = f.offsetTop - $pane.offsetTop;
+      const bot = top + f.offsetHeight;
+      if (top < $pane.scrollTop) $pane.scrollTop = top - 4;
+      else if (bot > $pane.scrollTop + $pane.clientHeight) $pane.scrollTop = bot - $pane.clientHeight + 4;
+    }
+    return;
+  }
+
+  if (view === "loading") {
+    $title.textContent = "BoardHUD";
+    $hint.textContent = "";
+    $strip.innerHTML = "";
+    $pane.innerHTML = `<div class="center"><div class="spin"></div><div class="big">Writing question&hellip;</div><div class="sm">${esc(DOMAINS.find(d=>d.id===currentDomain)?.name || "")}</div></div>`;
+    return;
+  }
+
+  if (view === "error") {
+    $hint.innerHTML = "&#10003; retry &nbsp; &larr; home";
+    setStrip([{label:"Retry"},{label:"Home"}]);
+    $pane.innerHTML = `<div class="center"><div class="big" style="color:var(--bad)">Connection failed</div><div class="sm">Check proxy URL and network. Current proxy:<br>${esc(PROXY_URL)}</div></div>`;
+    return;
+  }
+
+  if (view === "question") {
+    $title.textContent = DOMAINS.find(d=>d.id===currentQ.domain)?.name || "Question";
+    $hint.innerHTML = "&#8597; scroll &nbsp; &#8596; answer &nbsp; &#10003; lock in";
+    $pane.innerHTML = `<div class="stem">${esc(currentQ.stem)}</div>` +
+      currentQ.choices.map((c,i)=>`<div class="choice"><span class="ltr">${LTRS[i]}</span><span>${esc(c)}</span></div>`).join("");
+    setStrip(currentQ.choices.map((_,i)=>({label:LTRS[i]})));
+    return;
+  }
+
+  if (view === "result") {
+    const right = picked === currentQ.correctIndex;
+    $title.textContent = "Answer";
+    $hint.innerHTML = "&#8597; scroll &nbsp; &#8596; action &nbsp; &#10003; go";
+    $pane.innerHTML =
+      `<div class="${right?"verdict-good":"verdict-bad"}">${right?"Correct":"Incorrect"} &mdash; ${LTRS[currentQ.correctIndex]}</div>` +
+      currentQ.choices.map((c,i)=>{
+        const cls = i===currentQ.correctIndex ? "correct" : (i===picked ? "wrong" : "");
+        return `<div class="choice ${cls}"><span class="ltr">${LTRS[i]}</span><span>${esc(c)}</span></div>`;
+      }).join("") +
+      `<h3>Why</h3><div class="body">${esc(currentQ.explanation)}</div>` +
+      (currentQ.whyNot ? `<h3>Why not the others</h3><div class="body">${esc(currentQ.whyNot)}</div>` : "") +
+      (currentQ.deeper ? `<h3>Deeper</h3><div class="body">${esc(currentQ.deeper)}</div>` : "") +
+      (currentQ.pearl ? `<h3>Pearl</h3><div class="pearl">${esc(currentQ.pearl)}</div>` : "");
+    setStrip([{label:"Next"},{label:"Deeper"},{label:"Home"}]);
+    return;
+  }
+}
+
+/* =========================================================================
+   FLOW
+   ========================================================================= */
+async function startDomain(domainId) {
+  currentDomain = domainId;
+  if (domainId === "review") {
+    reviewQueue = loadMissed();
+    if (!reviewQueue.length) {
+      view = "error"; stripFocus = 1;
+      render();
+      $pane.innerHTML = `<div class="center"><div class="big">Nothing to review</div><div class="sm">Missed questions are cached here automatically.</div></div>`;
+      return;
+    }
+    currentQ = reviewQueue[Math.floor(Math.random()*reviewQueue.length)];
+    picked = -1; stripFocus = 0; scrollPos = 0; view = "question";
+    render(); return;
+  }
+  view = "loading"; render();
+  try {
+    currentQ = await generateQuestion(domainId);
+    picked = -1; stripFocus = 0; scrollPos = 0; view = "question";
+  } catch(e) {
+    view = "error"; stripFocus = 0;
+  }
+  render();
+}
+
+function submitAnswer() {
+  picked = stripFocus;
+  session.total++;
+  if (picked === currentQ.correctIndex) session.right++;
+  else if (currentDomain !== "review") { const m = loadMissed(); m.push(currentQ); saveMissed(m); }
+  stripFocus = 0; scrollPos = 0; view = "result";
+  render();
+}
+
+async function resultAction() {
+  const labels = ["next","deeper","home"];
+  const act = labels[stripFocus];
+  if (act === "home") { view = "home"; scrollPos = 0; render(); return; }
+  if (act === "next") { startDomain(currentDomain); return; }
+  if (act === "deeper") {
+    if (currentQ.deeper) return;
+    const keep = scrollPos;
+    currentQ.deeper = "…";
+    try { currentQ.deeper = await askFollowup("deeper"); }
+    catch(e) { currentQ.deeper = "(Deeper explanation unavailable — connection failed.)"; }
+    scrollPos = keep; render();
+  }
+}
+
+/* =========================================================================
+   INPUT — arrows + Enter (Neural Band), Escape/Backspace = back
+   ========================================================================= */
+const SCROLL_STEP = 120;
+
+document.addEventListener("keydown", (e) => {
+  const k = e.key;
+  if (view === "home") {
+    if (k === "ArrowDown") { menuFocus = (menuFocus+1) % DOMAINS.length; render(); }
+    else if (k === "ArrowUp") { menuFocus = (menuFocus-1+DOMAINS.length) % DOMAINS.length; render(); }
+    else if (k === "Enter" || k === "ArrowRight") startDomain(DOMAINS[menuFocus].id);
+    else return;
+  } else if (view === "question" || view === "result") {
+    const n = $strip.children.length;
+    if (k === "ArrowDown") { scrollPos = Math.min(scrollPos + SCROLL_STEP, $pane.scrollHeight - $pane.clientHeight); render(); }
+    else if (k === "ArrowUp") { scrollPos = Math.max(scrollPos - SCROLL_STEP, 0); render(); }
+    else if (k === "ArrowRight") { stripFocus = (stripFocus+1) % n; render(); }
+    else if (k === "ArrowLeft") { stripFocus = (stripFocus-1+n) % n; render(); }
+    else if (k === "Enter") { view === "question" ? submitAnswer() : resultAction(); }
+    else if (k === "Escape" || k === "Backspace") { view = "home"; scrollPos = 0; render(); }
+    else return;
+  } else if (view === "error") {
+    if (k === "ArrowLeft" || k === "ArrowRight") { stripFocus = (stripFocus+1) % 2; render(); }
+    else if (k === "Enter") { stripFocus === 0 ? startDomain(currentDomain) : (view="home", scrollPos=0, render()); }
+    else if (k === "Escape" || k === "Backspace") { view = "home"; scrollPos = 0; render(); }
+    else return;
+  } else return;
+  e.preventDefault();
+});
+
+render();
+</script>
+</body>
+</html>

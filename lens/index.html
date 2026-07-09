@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=600, initial-scale=1">
+<title>Claude Lens</title>
+<style>
+  /* Meta Ray-Ban Display: 600x600, additive (black=transparent), D-pad input */
+  * { margin:0; padding:0; box-sizing:border-box; }
+  :root { --ink:#EAF7F9; --dim:#7FA6AC; --accent:#6FD3FF; --focus:#FFC94D; --bad:#FF5A5A; }
+  html,body {
+    width:600px; height:600px; overflow:hidden; background:#000; color:var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  #stage { width:600px; height:600px; display:flex; flex-direction:column; }
+  #hdr { flex:0 0 auto; padding:16px 24px 8px; display:flex; justify-content:space-between; align-items:baseline; }
+  #hdr .app { font-size:19px; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }
+  #hdr .dot { font-size:15px; font-weight:700; color:var(--dim); }
+  #hdr .dot.live { color:var(--accent); }
+  #hdr .dot.err  { color:var(--bad); }
+
+  #pane { flex:1 1 auto; overflow:hidden; padding:4px 24px 18px; }
+  .q { font-size:19px; line-height:1.35; font-weight:700; color:var(--accent); margin-bottom:12px; }
+  .a { font-size:24px; line-height:1.5; font-weight:600; white-space:pre-wrap; }
+
+  .center { display:flex; height:100%; flex-direction:column; align-items:center; justify-content:center; gap:14px; text-align:center; }
+  .center .big { font-size:30px; font-weight:800; }
+  .center .sm  { font-size:18px; color:var(--dim); font-weight:600; max-width:470px; line-height:1.4; }
+  .wave { display:flex; gap:8px; }
+  .wave i { width:8px; height:26px; background:var(--accent); border-radius:4px; display:block; animation:w 1s ease-in-out infinite; }
+  .wave i:nth-child(2){ animation-delay:.15s; } .wave i:nth-child(3){ animation-delay:.3s; }
+  .wave i:nth-child(4){ animation-delay:.45s; } .wave i:nth-child(5){ animation-delay:.6s; }
+  @keyframes w { 0%,100%{ transform:scaleY(.4); opacity:.5; } 50%{ transform:scaleY(1); opacity:1; } }
+  @media (prefers-reduced-motion: reduce){ .wave i{ animation:none; } }
+
+  #foot { flex:0 0 auto; text-align:center; color:var(--dim); font-size:15px; font-weight:600; padding-bottom:12px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="hdr"><div class="app">Claude Lens</div><div class="dot" id="dot">&#9679; idle</div></div>
+  <div id="pane"></div>
+  <div id="foot" id="foot">&#8597; scroll</div>
+</div>
+
+<script>
+"use strict";
+
+/* ---- config from ?proxy= & ?k=, persisted ---- */
+const params = new URLSearchParams(location.search);
+if (params.get("proxy")) localStorage.setItem("cl:proxy", params.get("proxy"));
+if (params.get("k"))     localStorage.setItem("cl:k", params.get("k"));
+const PROXY = (localStorage.getItem("cl:proxy") || "").replace(/\/+$/,"");
+const TOKEN = localStorage.getItem("cl:k") || "";
+
+const $pane = document.getElementById("pane");
+const $dot = document.getElementById("dot");
+const $foot = document.getElementById("foot");
+const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+
+let lastId = 0;
+let current = null;      // {question, answer}
+let scrollPos = 0;
+const SCROLL_STEP = 130;
+
+function latestUrl() {
+  const u = PROXY + "/latest";
+  return TOKEN ? u + "?k=" + encodeURIComponent(TOKEN) : u;
+}
+
+function setDot(cls, txt) { $dot.className = "dot " + cls; $dot.innerHTML = "&#9679; " + txt; }
+
+function renderIdle() {
+  $foot.innerHTML = "&#8597; scroll";
+  $pane.innerHTML =
+    `<div class="center"><div class="wave"><i></i><i></i><i></i><i></i><i></i></div>` +
+    `<div class="big">Listening</div>` +
+    `<div class="sm">Dictate a question on your phone. The answer appears here.</div></div>`;
+}
+
+function renderAnswer() {
+  $foot.innerHTML = "&#8597; scroll";
+  $pane.innerHTML =
+    `<div class="q">${esc(current.question)}</div>` +
+    `<div class="a">${esc(current.answer)}</div>`;
+  $pane.scrollTop = scrollPos;
+}
+
+async function poll() {
+  if (!PROXY) { setDot("err","no proxy"); return; }
+  try {
+    const res = await fetch(latestUrl(), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const rec = await res.json();
+    setDot("live","live");
+    if (rec && rec.id && rec.id > lastId) {
+      lastId = rec.id;
+      current = { question: rec.question, answer: rec.answer };
+      scrollPos = 0;
+      renderAnswer();
+    }
+  } catch (e) {
+    setDot("err","offline");
+  }
+}
+
+/* D-pad: up/down scroll the answer. Left/Esc clears back to idle. */
+document.addEventListener("keydown", (e) => {
+  if (!current) return;
+  if (e.key === "ArrowDown") {
+    scrollPos = Math.min(scrollPos + SCROLL_STEP, $pane.scrollHeight - $pane.clientHeight);
+    $pane.scrollTop = scrollPos; e.preventDefault();
+  } else if (e.key === "ArrowUp") {
+    scrollPos = Math.max(scrollPos - SCROLL_STEP, 0);
+    $pane.scrollTop = scrollPos; e.preventDefault();
+  } else if (e.key === "ArrowLeft" || e.key === "Escape" || e.key === "Backspace") {
+    current = null; scrollPos = 0; renderIdle(); e.preventDefault();
+  }
+});
+
+renderIdle();
+if (!PROXY) setDot("err","no proxy");
+poll();
+setInterval(poll, 2500);
+</script>
+</body>
+</html>

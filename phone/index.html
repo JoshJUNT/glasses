@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Ask Claude &rarr; Lens</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  :root {
+    --bg:#0B1416; --panel:#12211F; --ink:#EAF7F9; --dim:#7FA6AC;
+    --accent:#6FD3FF; --hot:#FF6B4A; --good:#55E890; --line:#1E3330;
+  }
+  html,body { height:100%; }
+  body {
+    background:var(--bg); color:var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing:antialiased;
+    display:flex; flex-direction:column;
+    padding:16px; gap:14px; min-height:100dvh;
+  }
+  header { display:flex; align-items:baseline; justify-content:space-between; }
+  header .t { font-size:15px; font-weight:800; letter-spacing:.14em; text-transform:uppercase; }
+  header .s { font-size:13px; color:var(--dim); font-weight:600; }
+  #err { font-size:14px; color:var(--hot); font-weight:600; min-height:0; }
+
+  textarea {
+    width:100%; min-height:120px; resize:vertical;
+    background:var(--panel); color:var(--ink);
+    border:1.5px solid var(--line); border-radius:14px;
+    padding:16px; font-size:19px; line-height:1.4; font-family:inherit;
+  }
+  textarea:focus { outline:none; border-color:var(--accent); }
+
+  .rowbtns { display:flex; gap:12px; }
+  button {
+    flex:1; border:none; border-radius:14px; padding:18px 16px;
+    font-size:19px; font-weight:800; font-family:inherit; color:#04120E;
+    display:flex; align-items:center; justify-content:center; gap:10px;
+  }
+  #mic { background:var(--accent); }
+  #mic.live { background:var(--hot); color:#1a0a05; animation:pulse 1.1s ease-in-out infinite; }
+  #send { background:var(--good); }
+  button:disabled { opacity:.45; }
+  @keyframes pulse { 0%,100%{transform:scale(1);} 50%{transform:scale(0.97);} }
+  @media (prefers-reduced-motion: reduce){ #mic.live{ animation:none; } }
+
+  .ans {
+    background:var(--panel); border:1.5px solid var(--line); border-radius:14px;
+    padding:16px; font-size:18px; line-height:1.5; flex:1 1 auto; overflow:auto;
+  }
+  .ans .lbl { font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--dim); font-weight:800; margin-bottom:8px; }
+  .ans .txt { white-space:pre-wrap; }
+  .ans.empty { color:var(--dim); display:flex; align-items:center; justify-content:center; text-align:center; }
+
+  .status { font-size:13px; color:var(--dim); font-weight:600; text-align:center; }
+  .status.ok { color:var(--good); }
+  .cfg { font-size:12px; color:var(--dim); text-align:center; word-break:break-all; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="t">Ask Claude</div>
+    <div class="s">&rarr; your lens</div>
+  </header>
+  <div id="err"></div>
+
+  <textarea id="q" placeholder="Tap the mic and speak, or type a study question&hellip;" autocapitalize="sentences"></textarea>
+
+  <div class="rowbtns">
+    <button id="mic">&#127908; Speak</button>
+    <button id="send">Send &#8594;</button>
+  </div>
+
+  <div class="status" id="status">Answer renders on your glasses. It also shows below.</div>
+
+  <div class="ans empty" id="ans">No answer yet.</div>
+
+  <div class="cfg" id="cfg"></div>
+
+<script>
+"use strict";
+
+/* ---- config from ?proxy= & ?k=, persisted ---- */
+const params = new URLSearchParams(location.search);
+if (params.get("proxy")) localStorage.setItem("cl:proxy", params.get("proxy"));
+if (params.get("k"))     localStorage.setItem("cl:k", params.get("k"));
+const PROXY = (localStorage.getItem("cl:proxy") || "").replace(/\/+$/,"");
+const TOKEN = localStorage.getItem("cl:k") || "";
+
+const $q = document.getElementById("q");
+const $mic = document.getElementById("mic");
+const $send = document.getElementById("send");
+const $err = document.getElementById("err");
+const $status = document.getElementById("status");
+const $ans = document.getElementById("ans");
+const $cfg = document.getElementById("cfg");
+
+$cfg.textContent = PROXY ? ("proxy: " + PROXY) : "";
+if (!PROXY) { $err.textContent = "No proxy set. Open the URL that includes ?proxy=..."; }
+
+function askUrl(path) {
+  const u = PROXY + path;
+  return TOKEN ? u + "?k=" + encodeURIComponent(TOKEN) : u;
+}
+
+/* ---- speech recognition (webkit on iOS/Android) with text fallback ---- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false;
+
+if (!SR) {
+  $mic.disabled = true;
+  $mic.textContent = "Mic n/a — type";
+} else {
+  rec = new SR();
+  rec.lang = "en-US";
+  rec.interimResults = true;
+  rec.continuous = false;
+  let base = "";
+  rec.onresult = (e) => {
+    let interim = "", finalTxt = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalTxt += t; else interim += t;
+    }
+    $q.value = (base + " " + finalTxt + " " + interim).trim();
+  };
+  rec.onerror = (e) => { $err.textContent = "Mic error: " + e.error; stopMic(); };
+  rec.onend = () => stopMic();
+
+  $mic.addEventListener("click", () => {
+    if (listening) { rec.stop(); return; }
+    $err.textContent = "";
+    base = $q.value.trim();
+    try { rec.start(); listening = true; $mic.classList.add("live"); $mic.textContent = "&#9632; Stop"; $mic.innerHTML = "&#9632; Stop"; }
+    catch (e) { $err.textContent = "Could not start mic."; }
+  });
+}
+function stopMic(){ listening = false; $mic.classList.remove("live"); $mic.innerHTML = "&#127908; Speak"; }
+
+/* ---- send to relay ---- */
+async function send() {
+  const question = $q.value.trim();
+  if (!question) { $err.textContent = "Nothing to send."; return; }
+  if (!PROXY) { $err.textContent = "No proxy configured."; return; }
+  $err.textContent = "";
+  $send.disabled = true; $send.textContent = "Sending…";
+  $status.className = "status"; $status.textContent = "Claude is thinking…";
+  try {
+    const res = await fetch(askUrl("/ask"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    $ans.className = "ans";
+    $ans.innerHTML = `<div class="lbl">Sent to your lens</div><div class="txt"></div>`;
+    $ans.querySelector(".txt").textContent = data.answer;
+    $status.className = "status ok"; $status.textContent = "✓ Delivered — check your glasses.";
+  } catch (e) {
+    $err.textContent = "Send failed: " + e.message;
+    $status.className = "status"; $status.textContent = "Answer renders on your glasses. It also shows below.";
+  } finally {
+    $send.disabled = false; $send.textContent = "Send →";
+  }
+}
+$send.addEventListener("click", send);
+</script>
+</body>
+</html>
